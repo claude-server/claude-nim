@@ -60,10 +60,16 @@ export function formatUpdateMessage(
   const bold = chalk.bold;
   const green = chalk.hex("#4CAF50");
 
+  const validAnnouncements = (updates.announcements || []).filter(
+    (a) => a && a.title,
+  );
+  const validModels = (updates.fastestModels || []).filter(
+    (m) => m && m.model,
+  );
   const hasNewVersion =
     updates.latestVersion && updates.latestVersion !== currentVersion;
-  const hasAnnouncements = updates.announcements.length > 0;
-  const hasModels = updates.fastestModels.length > 0;
+  const hasAnnouncements = validAnnouncements.length > 0;
+  const hasModels = validModels.length > 0;
   const hasStats =
     updates.communityStats && updates.communityStats.totalUsers > 0;
 
@@ -90,7 +96,7 @@ export function formatUpdateMessage(
   if (hasAnnouncements) {
     lines.push("");
     lines.push(`  ${accent("Announcements")}`);
-    for (const ann of updates.announcements.slice(0, 3)) {
+    for (const ann of validAnnouncements.slice(0, 3)) {
       const icon =
         ann.type === "benchmark"
           ? "\u26A1"
@@ -107,7 +113,7 @@ export function formatUpdateMessage(
   if (hasModels) {
     lines.push("");
     lines.push(`  ${accent("Fastest Models on NIM")}`);
-    for (const m of updates.fastestModels.slice(0, 5)) {
+    for (const m of validModels.slice(0, 5)) {
       lines.push(
         `  ${medal(m.rank)} #${m.rank} ${m.model} ${dim(`(${m.tokensPerSec} tok/s)`)}`,
       );
@@ -119,7 +125,7 @@ export function formatUpdateMessage(
     lines.push("");
     lines.push(`  ${accent("Community")}`);
     lines.push(
-      `  ${dim(`${s.totalUsers} users \u00B7 ${s.totalRequests.toLocaleString()} requests \u00B7 Top: ${s.topModel}`)}`,
+      `  ${dim(`${s.totalUsers.toLocaleString()} users \u00B7 ${(s.totalRequests || 0).toLocaleString()} requests${s.topModel ? ` \u00B7 Top: ${s.topModel}` : ""}`)}`,
     );
   }
 

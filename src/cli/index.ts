@@ -154,6 +154,7 @@ function promptForInput(question: string): Promise<string | null> {
     function handler(data: Buffer) {
       const char = data.toString();
       if (char === "\r" || char === "\n") {
+        process.stdout.write("\n");
         cleanup();
         resolve(input);
       } else if (char === "\x03") {
@@ -190,6 +191,7 @@ function promptEnterToContinue(prompt: string): Promise<boolean> {
     function handler(data: Buffer) {
       const char = data.toString();
       if (char === "\r" || char === "\n") {
+        process.stdout.write("\n");
         cleanup();
         resolve(true);
       } else if (char === "\x1b" || char === "\x03") {

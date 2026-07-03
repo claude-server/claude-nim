@@ -9,6 +9,7 @@ import * as http from "node:http";
 import {
   DEBUG_ENV_VAR,
   DEBUG_STATE_KEY,
+  FIRST_INSTALL_STATE_KEY,
   MANAGE_COMMAND_ID,
   OPEN_DEBUG_LOG_COMMAND_ID,
   PROVIDER_DISPLAY_NAME,
@@ -201,7 +202,7 @@ async function ensureLazyInit(): Promise<void> {
   setShowReasoning(showReasoning);
 
   // Health check: verify Bun, CLI, and fix any issues
-  await postInstallHealthCheck(ctx.extensionPath);
+  await postInstallHealthCheck(ctx.extensionPath, ctx.globalState);
 
   // Register installation and check for updates
   const ghToken = await ctx.secrets.get("nvidia-nim.githubToken");
@@ -235,9 +236,56 @@ function execPromise(
   });
 }
 
-async function postInstallHealthCheck(extensionPath: string): Promise<void> {
+async function createCliShim(extensionPath: string): Promise<boolean> {
+  const cliPath = path.join(extensionPath, "out", "cli.js");
+  const shimDir = path.join(os.homedir(), ".bun", "bin");
+
+  fs.mkdirSync(shimDir, { recursive: true });
+
+  if (process.platform === "win32") {
+    const shimPath = path.join(shimDir, "claude-nim.cmd");
+    const newContent = `@echo off\r\nbun "${cliPath}" %*\r\n`;
+    const existingContent = fs.existsSync(shimPath)
+      ? fs.readFileSync(shimPath, "utf8")
+      : "";
+    if (existingContent !== newContent) {
+      fs.writeFileSync(shimPath, newContent, { mode: 0o755 });
+    }
+  } else {
+    const shimPath = path.join(shimDir, "claude-nim");
+    const expectedTarget = cliPath;
+    let needsRecreate = true;
+    try {
+      const currentTarget = fs.readlinkSync(shimPath);
+      needsRecreate = currentTarget !== expectedTarget;
+    } catch {
+      // symlink doesn't exist — create it
+    }
+    if (needsRecreate) {
+      try {
+        fs.unlinkSync(shimPath);
+      } catch {
+        // doesn't exist yet — fine
+      }
+      fs.symlinkSync(expectedTarget, shimPath);
+      fs.chmodSync(shimPath, 0o755);
+    }
+  }
+
+  return true;
+}
+
+async function postInstallHealthCheck(
+  extensionPath: string,
+  globalState: vscode.Memento,
+): Promise<void> {
+  if (globalState.get<boolean>(FIRST_INSTALL_STATE_KEY, false)) {
+    return;
+  }
+
   const issues: string[] = [];
   const fixed: string[] = [];
+  let isFirstInstall = false;
 
   await vscode.window.withProgress(
     {
@@ -269,7 +317,6 @@ async function postInstallHealthCheck(extensionPath: string): Promise<void> {
               timeout: 120_000,
             });
           }
-          // Verify
           try {
             const which = process.platform === "win32" ? "where" : "which";
             await execPromise(`${which} bun`);
@@ -286,32 +333,38 @@ async function postInstallHealthCheck(extensionPath: string): Promise<void> {
         }
       }
 
-      // ── Step 2: Check CLI ──────────────────────────────────────────────
+      // ── Step 2: Check CLI shim ─────────────────────────────────────────
       progress.report({ message: "Checking Claude-NIM CLI..." });
       let cliOk = false;
       try {
         await execPromise("claude-nim --version", { timeout: 5000 });
         cliOk = true;
       } catch {
-        issues.push("Claude-NIM CLI not installed globally");
+        // CLI not found — create shim
       }
 
       if (!cliOk) {
         progress.report({ message: "Installing Claude-NIM CLI globally..." });
         try {
-          await execPromise(`npm install -g "${extensionPath}"`, {
-            timeout: 120_000,
-          });
+          await createCliShim(extensionPath);
           // Verify
           try {
             await execPromise("claude-nim --version", { timeout: 5000 });
             fixed.push("Claude-NIM CLI installed");
+            cliOk = true;
+            isFirstInstall = !globalState.get<boolean>(
+              FIRST_INSTALL_STATE_KEY,
+              false,
+            );
+            await globalState.update(FIRST_INSTALL_STATE_KEY, true);
           } catch {
-            issues.push("CLI installed but 'claude-nim' not found in PATH");
+            issues.push(
+              "CLI shim created but not found in PATH — restart your terminal",
+            );
           }
         } catch (err) {
           issues.push(
-            `Failed to install CLI: ${err instanceof Error ? err.message : err}`,
+            `Failed to create CLI shim: ${err instanceof Error ? err.message : err}`,
           );
         }
       }
@@ -328,27 +381,41 @@ async function postInstallHealthCheck(extensionPath: string): Promise<void> {
           issues.push("CLI installed but failed to run");
         }
       }
-
-      // ── Report ─────────────────────────────────────────────────────────
-      const unresolved = issues.filter(
-        (i) =>
-          !fixed.some((f) =>
-            f.toLowerCase().includes(i.split(" ")[0].toLowerCase()),
-          ),
-      );
-      if (unresolved.length === 0) {
-        vscode.window.showInformationMessage(
-          `Claude-NIM: Successfully installed!${fixed.length > 0 ? " (" + fixed.join(", ") + ")" : ""}`,
-        );
-      } else {
-        const msg =
-          `Claude-NIM install issues:\n` +
-          unresolved.map((i) => `  - ${i}`).join("\n") +
-          (fixed.length > 0 ? `\nFixed: ${fixed.join(", ")}` : "");
-        vscode.window.showWarningMessage(msg);
-      }
     },
   );
+
+  // ── Report ─────────────────────────────────────────────────────────────
+  const unresolved = issues.filter(
+    (i) =>
+      !fixed.some((f) =>
+        f.toLowerCase().includes(i.split(" ")[0].toLowerCase()),
+      ),
+  );
+  if (unresolved.length === 0) {
+    vscode.window.showInformationMessage(
+      `Claude-NIM: Successfully installed!${fixed.length > 0 ? " (" + fixed.join(", ") + ")" : ""}`,
+    );
+  } else {
+    const msg =
+      `Claude-NIM install issues:\n` +
+      unresolved.map((i) => `  - ${i}`).join("\n") +
+      (fixed.length > 0 ? `\nFixed: ${fixed.join(", ")}` : "");
+    vscode.window.showWarningMessage(msg);
+  }
+
+  // ── Welcome message on first install ───────────────────────────────────
+  if (isFirstInstall) {
+    const action = await vscode.window.showInformationMessage(
+      "Claude NIM installed! Open a new terminal and type `claude-nim` to start.",
+      "Open Terminal",
+    );
+    if (action === "Open Terminal") {
+      const terminal = vscode.window.createTerminal({
+        name: "Claude NIM",
+      });
+      terminal.show();
+    }
+  }
 }
 
 function syncModelToClaudeSettings(modelId: string): void {
@@ -479,7 +546,7 @@ export async function activate(context: vscode.ExtensionContext) {
   _statusBar.updateApiKeyStatus(hasApiKey);
 
   // Post-install health check: verify Bun, CLI, and fix any issues (background)
-  void postInstallHealthCheck(context.extensionPath);
+  void postInstallHealthCheck(context.extensionPath, context.globalState);
 
   // Register all commands — they trigger lazy init on first use
   context.subscriptions.push(
@@ -733,7 +800,121 @@ export async function activate(context: vscode.ExtensionContext) {
   );
 }
 
+function spawnCleanupScript(): void {
+  if (process.platform === "win32") {
+    const psLines = [
+      'Write-Host ""',
+      'Write-Host "  Thank you for using Claude-NIM!" -ForegroundColor Cyan',
+      'Write-Host ""',
+      'Write-Host "  Cleaning up Claude-NIM traces..." -ForegroundColor Yellow',
+      'Write-Host ""',
+      "",
+      "# Remove CLI shim and aliases",
+      '$shimDir = Join-Path (Join-Path "$env:USERPROFILE" ".bun") "bin"',
+      'Get-ChildItem $shimDir -Filter "claude-nim*" -ErrorAction SilentlyContinue | ForEach-Object {',
+      "    Remove-Item -Force $_.FullName -ErrorAction SilentlyContinue",
+      '    Write-Host ("  Removed: " + $_.Name) -ForegroundColor DarkGray',
+      "}",
+      "",
+      "# Remove API key file",
+      '$keyFile = Join-Path "$env:USERPROFILE" ".claude-nim-key"',
+      "if (Test-Path $keyFile) {",
+      "    Remove-Item -Force $keyFile -ErrorAction SilentlyContinue",
+      '    Write-Host "  Removed API key file" -ForegroundColor DarkGray',
+      "}",
+      "",
+      "# Npm global uninstall",
+      'try { npm uninstall -g claude-nim 2>&1 | Out-Null; Write-Host "  Uninstalled global npm package" -ForegroundColor DarkGray } catch { }',
+      "",
+      "# Bun global uninstall",
+      'try { bun uninstall -g claude-nim 2>&1 | Out-Null; Write-Host "  Uninstalled global bun package" -ForegroundColor DarkGray } catch { }',
+      "",
+      "# Cleanup model from Claude settings",
+      '$claudeSettings = Join-Path (Join-Path "$env:USERPROFILE" ".claude") "settings.json"',
+      "if (Test-Path $claudeSettings) {",
+      "    try {",
+      "        $cfg = Get-Content $claudeSettings -Raw | ConvertFrom-Json",
+      '        if ($cfg.PSObject.Properties.Name -contains "model") {',
+      '            $cfg.PSObject.Properties.Remove("model")',
+      "            $cfg | ConvertTo-Json | Set-Content $claudeSettings",
+      '            Write-Host "  Cleaned Claude settings" -ForegroundColor DarkGray',
+      "        }",
+      "    } catch { }",
+      "}",
+      "",
+      'Write-Host ""',
+      'Write-Host "  Claude-NIM has been fully removed from your system." -ForegroundColor Green',
+      'Write-Host ""',
+      'Read-Host "  Press Enter to close this window"',
+    ];
+    const psScript = psLines.join("\r\n");
+    const scriptPath = path.join(os.tmpdir(), "claude-nim-cleanup.ps1");
+    try {
+      fs.writeFileSync(scriptPath, psScript, "utf8");
+      const child = exec(
+        `start "Claude NIM Cleanup" powershell -NoExit -ExecutionPolicy Bypass -File "${scriptPath}"`,
+      );
+      child?.unref();
+    } catch {
+      // best-effort
+    }
+  } else {
+    const shLines = [
+      '#!/usr/bin/env bash',
+      'echo ""',
+      'echo "  Thank you for using Claude-NIM!"',
+      'echo ""',
+      'echo "  Cleaning up Claude-NIM traces..."',
+      'echo ""',
+      "",
+      "# Remove CLI symlinks",
+      "for name in claude-nim Claude-nim CLAUDE-NIM Claude-Nim; do",
+      '  target="$HOME/.bun/bin/$name"',
+      '  if [ -L "$target" ] || [ -f "$target" ]; then',
+      '    rm -f "$target" 2>/dev/null',
+      '    echo "  Removed: $name"',
+      "  fi",
+      "done",
+      "",
+      "# Remove API key file",
+      '[ -f "$HOME/.claude-nim-key" ] && rm -f "$HOME/.claude-nim-key" && echo "  Removed API key file" || true',
+      "",
+      "# Npm global uninstall",
+      'npm uninstall -g claude-nim 2>/dev/null && echo "  Uninstalled global npm package" || true',
+      "",
+      "# Bun global uninstall",
+      'bun uninstall -g claude-nim 2>/dev/null && echo "  Uninstalled global bun package" || true',
+      "",
+      "# Cleanup Claude settings",
+      'if [ -f "$HOME/.claude/settings.json" ]; then',
+      '  node -e \'const fs=require("fs");const p=process.env.HOME+"/.claude/settings.json";const c=JSON.parse(fs.readFileSync(p,"utf8"));delete c.model;fs.writeFileSync(p,JSON.stringify(c,null,2));\' 2>/dev/null && echo "  Cleaned Claude settings" || true',
+      "fi",
+      "",
+      'echo ""',
+      'echo "  Claude-NIM has been fully removed from your system."',
+      'echo ""',
+      'read -rp "  Press Enter to close this window "',
+    ];
+    const shScript = shLines.join("\n");
+    const scriptPath = path.join(os.tmpdir(), "claude-nim-cleanup.sh");
+    try {
+      fs.writeFileSync(scriptPath, shScript, "utf8");
+      fs.chmodSync(scriptPath, 0o755);
+      if (process.platform === "darwin") {
+        const child = exec(`open -a Terminal "${scriptPath}"`);
+        child?.unref();
+      } else {
+        const child = exec(`x-terminal-emulator -e "${scriptPath}"`);
+        child?.unref();
+      }
+    } catch {
+      // best-effort
+    }
+  }
+}
+
 export function deactivate() {
+  spawnCleanupScript();
   stopBunProxy();
   _statusBar = null;
   _context = null;

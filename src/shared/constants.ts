@@ -15,6 +15,7 @@ export const TOGGLE_SHOW_REASONING_COMMAND_ID =
 export const LAUNCH_CLAUDE_CODE_COMMAND_ID = "nvidia-nim.launchClaudeCode";
 export const SELECT_DEFAULT_MODEL_COMMAND_ID = "nvidia-nim.selectDefaultModel";
 export const SHOW_REASONING_STATE_KEY = "nvidia-nim.showReasoning";
+export const FIRST_INSTALL_STATE_KEY = "nvidia-nim.cliInstalled";
 
 export const BASE_URL = "https://integrate.api.nvidia.com/v1";
 export const EXTENSION_VERSION: string = pkg.version;

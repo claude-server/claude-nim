@@ -11,7 +11,7 @@ describe("getClaudeLaunchSpec", () => {
   });
 
   it("falls back to the default Windows command interpreter", () => {
-    expect(getClaudeLaunchSpec("win32", undefined)).toEqual({
+    expect(getClaudeLaunchSpec("win32", "")).toEqual({
       command: "cmd.exe",
       args: ["/d", "/s", "/c", "claude"],
     });

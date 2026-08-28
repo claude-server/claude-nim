@@ -58,6 +58,7 @@ import {
   rawOn,
   rawOff,
 } from "./cli-menu";
+import { getClaudeLaunchSpec } from "./claude-launch";
 import {
   registerInstallation,
   checkForUpdates,
@@ -601,9 +602,7 @@ async function runStartFlow(
     // ignore
   }
 
-  const cmd = process.platform === "win32" ? "claude.cmd" : "claude";
-
-  const args: string[] = [];
+  const launch = getClaudeLaunchSpec();
 
   try {
     const settingsPath = path.join(os.homedir(), ".claude", "settings.json");
@@ -617,7 +616,7 @@ async function runStartFlow(
     // ignore
   }
 
-  claudeProcess = child_process.spawn(cmd, args, {
+  claudeProcess = child_process.spawn(launch.command, launch.args, {
     stdio: "inherit",
     shell: false,
     env: {
